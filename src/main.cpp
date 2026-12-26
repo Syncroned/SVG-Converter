@@ -5,7 +5,9 @@
 #include <popups.hpp>
 #include <alphalaneous.editortab_api/API.hpp>
 
+#ifdef GEODE_IS_WINDOWS
 #include <dll_dir.hpp>
+#endif
 #include <filesystem>
 
 // TODO: Add drag & drop api implementation
@@ -15,6 +17,7 @@ using namespace svg;
 
 namespace {
 
+#ifdef GEODE_IS_WINDOWS
 // The engine's runtime dependencies (openblas/geos/cairo + deps) ship inside
 // the mod package; locate them once and tell the engine where they are.
 void initEngineDllDir() {
@@ -54,6 +57,7 @@ void initEngineDllDir() {
 
     log::warn("svg-converter: engine dlls not found, conversion will fall back or fail");
 }
+#endif
 
 } // namespace
 
