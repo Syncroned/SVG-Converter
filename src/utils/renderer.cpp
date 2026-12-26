@@ -142,10 +142,13 @@ RenderResult Renderer::RenderSVG() {
     usedColors.clear();
 
     // the fast preset already reconstructs with very high accuracy (MOAI:
-    // IoU 0.998 in ~3s) — higher presets mostly cost time in the editor
-    const char* preset = "fast";
-
-    gr::QualitySettings settings = gr::QualitySettings::from_preset(preset);
+    // IoU 0.998 in ~3s) - higher presets mostly cost time in the editor
+    gr::QualitySettings settings;
+    try {
+        settings = gr::QualitySettings::from_preset(config.qualityPreset);
+    } catch (...) {
+        settings = gr::QualitySettings::from_preset("fast");
+    }
     gr::ReconstructionEngine engine(settings);
 
     gr::ReconstructionResult result;

@@ -12,7 +12,6 @@
 namespace svg {
 
 struct ParseOptions {
-    int quality = 50;
     bool ignoreStroke = false;
 };
 
@@ -28,7 +27,8 @@ struct Parser {
 };
 
 struct RenderOptions {
-    int quality = 50;
+    // engine quality preset: fast, medium or high
+    std::string qualityPreset = "fast";
     short layer = 0;
     cocos2d::CCPoint position = {0.f, 0.f};
 };
