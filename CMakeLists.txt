@@ -64,6 +64,7 @@ target_include_directories(boost_headers INTERFACE
 #   vectorfit/trf.cpp       - dll loading integration
 # ---------------------------------------------------------------------------
 
+if (WIN32)
 file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS src/engine/*.cpp)
 
 file(GLOB LUNASVG_SOURCES CONFIGURE_DEPENDS third-party/georeconstruct/lunasvg-3.4.0/source/*.cpp)
@@ -131,6 +132,7 @@ target_include_directories(georeconstruct
 )
 
 target_link_libraries(georeconstruct PRIVATE boost_headers)
+endif()
 
 # ---------------------------------------------------------------------------
 # the mod itself
@@ -139,23 +141,45 @@ target_link_libraries(georeconstruct PRIVATE boost_headers)
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 list(FILTER SOURCES EXCLUDE REGEX "src/engine/")
 
+# the exact engine is windows-only; other platforms get the legacy
+# nanosvg/agg/earcut pipeline (convert.cpp compiles the exact branch out)
+if (NOT WIN32)
+    list(FILTER SOURCES EXCLUDE REGEX "src/utils/renderer.cpp")
+endif()
+
 add_library(${PROJECT_NAME} SHARED ${SOURCES})
 
 target_include_directories(${PROJECT_NAME}
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        # legacy pipeline vendored headers (nanosvg, agg, earcut, correct.hpp)
+        "${CMAKE_CURRENT_SOURCE_DIR}/third-party/legacy/agg/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third-party/legacy/nanosvg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third-party/legacy/mapbox"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third-party/legacy/boost"
 )
 
-target_link_libraries(${PROJECT_NAME} georeconstruct boost_headers)
+if (WIN32)
+    target_link_libraries(${PROJECT_NAME} georeconstruct)
+endif()
+target_link_libraries(${PROJECT_NAME} boost_headers)
+
+# boost headers included in mod TUs pull windows.h early; keep winsock1 out
+# of it so geode's winsock2 users do not conflict
+if (WIN32)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
 
 set(ARC_FEATURE_FULL ON CACHE BOOL "" FORCE)
 
 setup_geode_mod(${PROJECT_NAME})
 # offline smoke test for the engine + dll loading; not part of the mod
-add_executable(engine_smoke tests/engine_smoke.cpp)
-target_link_libraries(engine_smoke PRIVATE georeconstruct)
-set_target_properties(engine_smoke PROPERTIES CXX_STANDARD 17)
+if (WIN32)
+    add_executable(engine_smoke tests/engine_smoke.cpp)
+    target_link_libraries(engine_smoke PRIVATE georeconstruct)
+    set_target_properties(engine_smoke PROPERTIES CXX_STANDARD 17)
 
-add_executable(dump_svg tests/dump_svg.cpp)
-target_link_libraries(dump_svg PRIVATE georeconstruct)
-set_target_properties(dump_svg PROPERTIES CXX_STANDARD 17)
+    add_executable(dump_svg tests/dump_svg.cpp)
+    target_link_libraries(dump_svg PRIVATE georeconstruct)
+    set_target_properties(dump_svg PROPERTIES CXX_STANDARD 17)
+endif()

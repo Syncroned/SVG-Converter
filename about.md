@@ -3,7 +3,7 @@
 This mod allows you to import **.svg files as objects**.
 Press Ctrl+I in the editor to choose a file, then open the menu, and press Import.
 
-Input SVGs are re-synthesized as exact vector primitive arrangements (arcs, circles, slopes, gradient overlays) instead of triangulated raster outlines.
+Two engines are included. The Exact engine (Windows only, default) re-synthesizes input SVGs as exact vector primitive arrangements (arcs, circles, slopes, gradient overlays) instead of triangulated raster outlines. The Legacy engine (the original raster-tracing pipeline) is the only one available on Android, and can be selected on Windows with the Engine selector in the import menu.
 
 ## Important to know
 

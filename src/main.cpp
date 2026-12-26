@@ -191,12 +191,7 @@ public:
     void onImportPopup(asp::fs::Path file){
         if (m_fields->isPopUpActive) return;
 
-        Parser p;
-        Renderer r;
-
-        p.file = file;
-
-        auto popup = ImportPopup::create(p, r);
+        auto popup = ImportPopup::create(file);
 
         if (!popup) return;
 
@@ -254,32 +249,28 @@ public:
             return;
         }
 
-        Parser parser = popup->getSettings().first;
-        Renderer renderer = popup->getSettings().second;
+        auto options = popup->getOptions();
+        auto file = popup->getFile();
 
-        m_fields->placeLayer = renderer.config.layer;
+        m_fields->placeLayer = options.layer;
 
         popup->onClose(nullptr); // thanks geode
 
         m_fields->isPopUpActive = false;
 
-        renderer.config.position = getCurrentPos();
+        options.position = getCurrentPos();
 
+#ifdef GEODE_IS_WINDOWS
         initEngineDllDir();
+#endif
 
-        // Blocking task for the high-CPU consumptive engine pipeline.
+        // Blocking task for the high-CPU consumptive conversion pipelines.
         m_fields->asyncListener.spawn(
             arc::spawnBlocking<geode::Result<RenderResult>>(
-                [parser, renderer]() mutable ->  geode::Result<RenderResult> 
+                [file, options]() mutable ->  geode::Result<RenderResult>
                 {
                     try {
-                        auto res = parser.Parse();
-                        if (res.isErr())
-                            return Err(std::string(res.unwrapErr()));
-
-                        renderer.svg = res.unwrap();
-
-                        return Ok(renderer.RenderSVG());
+                        return convertSVG(file, options);
                     } catch (const std::exception& e) {
                         return Err(fmt::format("conversion error: {}", e.what()));
                     } catch (...) {

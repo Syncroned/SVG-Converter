@@ -71,4 +71,27 @@ int packColor(cocos2d::ccColor3B c);
 
 cocos2d::ccColor3B UnpackColor(uint32_t c);
 
+// The mod carries two independent pipelines: the bit-exact georeconstruct
+// engine (windows only, its exactness rides on windows x64 binary artifacts)
+// and hexagon80's original nanosvg/agg/earcut raster tracer (portable, used
+// on android and available on windows as an alternative).
+
+enum class Backend { Exact, Legacy };
+
+struct ConvertOptions {
+    Backend backend = Backend::Exact;
+
+    bool ignoreStroke = false;
+    short layer = 0;
+    cocos2d::CCPoint position = {0.f, 0.f};
+
+    // exact backend quality preset: fast, medium or high
+    std::string qualityPreset = "fast";
+
+    // legacy backend detail control, 1-100 like the original mod
+    float legacyQuality = 50.f;
+};
+
+geode::Result<RenderResult> convertSVG(asp::fs::Path const& file, ConvertOptions const& options);
+
 } //namespace svg
