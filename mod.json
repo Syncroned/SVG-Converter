@@ -1,31 +1,40 @@
 {
-	"geode": "6.1.0",
+	"geode": "6.2.0",
 	"gd": {
 		"win": "2.2091",
-		"android":"2.2091"
+		"android": "2.2091"
 	},
 	"id": "hexagon80.svg-converter",
 	"name": "SVG Converter",
 	"version": "0.1.0-beta.6",
-	"developer": "Hexagon80",
-	"links": { "source": "https://github.com/hexagon80/SVG-Converter" },
+	"links": {
+		"source": "https://github.com/hexagon80/SVG-Converter"
+	},
 	"description": "Converts SVG files  into objects",
-	"tags": [ "editor", "utility"],
-	"resources":{
+	"tags": [
+		"editor",
+		"utility"
+	],
+	"resources": {
 		"sprites": [
 			"res/Btn_icon_svg.png"
+		],
+		"files": [
+			"resources/dlls/*.dll"
 		]
 	},
-	"settings":{
-		"import":{
+	"settings": {
+		"import": {
 			"type": "keybind",
 			"category": "editor",
 			"requires-restart": false,
-			"default":[ "Ctrl+I" ],
+			"default": [
+				"Ctrl+I"
+			],
 			"name": "Import SVG",
 			"description": "Imports the svg"
 		},
-		"speed":{
+		"speed": {
 			"type": "int",
 			"default": 1500,
 			"name": "Import speed",
@@ -33,20 +42,23 @@
 			"max": 10000,
 			"min": 50
 		},
-		"button":{
-			"type":"bool",
-			"requires-restart":false,
-			"default":{
-				"win":false,
-				"android":true
+		"button": {
+			"type": "bool",
+			"requires-restart": false,
+			"default": {
+				"win": false,
+				"android": true
 			},
-			"name":"Enable Button",
-			"description":"Enables the button on Edit tab. You want this if you are on mobile"
+			"name": "Enable Button",
+			"description": "Enables the button on Edit tab. You want this if you are on mobile"
 		}
-
 	},
 	"dependencies": {
 		"alphalaneous.editortab_api": ">=3.0.4",
 		"geode.node-ids": ">=v1.25.1"
-	}
+	},
+	"developers": [
+		"Hexagon80",
+		"Sync"
+	]
 }

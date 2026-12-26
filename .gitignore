@@ -62,3 +62,12 @@ build-*/
 # CLion
 .idea/
 /cmake-build-*/
+# exception to the global *.dll ignore: six cairo-stack dlls whose exact
+# versions were pruned by MSYS2 and exist nowhere fetchable anymore; they are
+# preserved artifacts of the bit-exactness validation (see cmake/FetchEngineDlls.cmake)
+!resources/dlls/libexpat-1.dll
+!resources/dlls/libffi-8.dll
+!resources/dlls/libfontconfig-1.dll
+!resources/dlls/libglib-2.0-0.dll
+!resources/dlls/libharfbuzz-0.dll
+!resources/dlls/liblzma-5.dll

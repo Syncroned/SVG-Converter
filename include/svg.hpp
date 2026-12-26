@@ -1,59 +1,23 @@
 #pragma once
 
 #include <Geode/Geode.hpp>
-#include <correct.hpp>
 #include <asp/fs.hpp>
 
-using BoostPoint = boost::geometry::model::d2::point_xy<double>;
-using BoostRing = boost::geometry::model::ring<BoostPoint>;
-using BoostPolygon = boost::geometry::model::polygon<BoostPoint>;
-using BoostMultiPolygon = boost::geometry::model::multi_polygon<BoostPolygon>;
+// Front-end interface between the editor hook (main.cpp / popups) and the
+// georeconstruct engine copied under src/engine/. The pipeline is:
+//   Parser  — reads the svg file text (optionally stripping strokes)
+//   Renderer — runs the reconstruction engine and converts its primitive
+//              instances into GD object placement commands
 
 namespace svg {
 
-// If simplier than cubic will be 0
-struct Curve {
-    cocos2d::CCPoint p0;
-    cocos2d::CCPoint p1;
-    cocos2d::CCPoint p2;
-    cocos2d::CCPoint p3;
-};
-
-struct Path {
-    std::vector<Curve> curves;
-    std::vector<cocos2d::CCPoint> points;
-
-    bool closed;
-
-    void simplify(float threshold);
-    void pointify(double roughness);
-
-    Path() = default;
-    Path(std::vector<cocos2d::CCPoint> p) : points(p), closed(true) {};
-    Path(std::vector<cocos2d::CCPoint> p, bool closed) : points(p), closed(closed) {};
-};
-
-// Based on Allium's Ramer–Douglas–Peucker algorithm
-void simplifyPoints(std::vector<cocos2d::CCPoint> &points, float threshold);
-
-struct Shape {
-    std::vector<Path> paths;
-    unsigned int fillColor;
-    unsigned int strokeColor;
-    float strokeWidth;
-    bool hasStroke;
-    bool hasFill;
-
-    BoostMultiPolygon BuildMultiPolygon(float detail);
+struct ParseOptions {
+    int quality = 50;
+    bool ignoreStroke = false;
 };
 
 struct SVG {
-    std::vector<Shape> shapes;
-};
-
-struct ParseOptions {
-    float quality;
-    bool ignoreStroke;
+    std::string text;
 };
 
 struct Parser {
@@ -64,8 +28,8 @@ struct Parser {
 };
 
 struct RenderOptions {
-    float quality;
-    short layer;
+    int quality = 50;
+    short layer = 0;
     cocos2d::CCPoint position = {0.f, 0.f};
 };
 
@@ -80,6 +44,9 @@ struct ObjCommand {
     float rotX;
     float rotY;
 
+    bool flipX = false;
+    bool flipY = false;
+
     uint32_t colorKey;
 };
 
@@ -88,35 +55,16 @@ struct RenderResult {
     std::unordered_set<uint32_t> usedColors;
 };
 
-struct Renderer{
+struct Renderer {
     SVG svg;
 
     RenderOptions config;
 
-    std::vector<ObjCommand> ToPlace;
-
-    std::unordered_set<uint32_t> usedColors;
-
-    BoostMultiPolygon Mpoly;
-    
     RenderResult RenderSVG();
-
-    std::vector<std::array<cocos2d::CCPoint, 3>> TriangulatePolygon(BoostPolygon& poly);
-
-    void RenderFill(Path& path, int colorKey);
-    
-    void RenderTriangle(std::array<cocos2d::CCPoint, 3>& pts, int colorKey);
-
-    void RenderStroke(Path& path, float strokeWidth, int colorKey);
 
     uint32_t NewColor(cocos2d::_ccColor3B color);
 
-    // Unpacks a nanosvg color, packed 0xAABBGGRR
-    static cocos2d::ccColor4B UnpackColor(unsigned int color);
-
-    static float MiterExtension(const cocos2d::CCPoint& dir0, const cocos2d::CCPoint& dir1, float halfWidth);
-
-    static float AngleTo(cocos2d::CCPoint const& a, cocos2d::CCPoint const& b);
+    std::unordered_set<uint32_t> usedColors;
 };
 
 int packColor(cocos2d::ccColor3B c);

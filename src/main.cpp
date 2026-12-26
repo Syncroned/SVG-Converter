@@ -5,10 +5,57 @@
 #include <popups.hpp>
 #include <alphalaneous.editortab_api/API.hpp>
 
+#include <dll_dir.hpp>
+#include <filesystem>
+
 // TODO: Add drag & drop api implementation
 
 using namespace geode::prelude;
 using namespace svg;
+
+namespace {
+
+// The engine's runtime dependencies (openblas/geos/cairo + deps) ship inside
+// the mod package; locate them once and tell the engine where they are.
+void initEngineDllDir() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    // packaged layout: the cli flattens resources.files into the mod's
+    // resources directory, so the dlls sit directly inside it
+    auto resdir = Mod::get()->getResourcesDir();
+    if (fs::exists(fs::path(resdir.string()) / "libcairo-2.dll", ec)) {
+        gr::dlllookup::set_search_dir(resdir.string());
+        return;
+    }
+
+    auto direct = resdir / "dlls";
+    if (fs::exists(fs::path(direct.string()) / "libcairo-2.dll", ec)) {
+        gr::dlllookup::set_search_dir(direct.string());
+        return;
+    }
+
+    // fallback: scan the mod's unzipped package tree for the dll directory,
+    // independent of how the cli laid out the resources
+    fs::path root = (geode::dirs::getModRuntimeDir() / Mod::get()->getID()).string();
+    if (fs::exists(root, ec)) {
+        for (auto it = fs::recursive_directory_iterator(root, ec);
+             it != fs::recursive_directory_iterator() && !ec; it.increment(ec)) {
+            if (it->path().filename() == "libcairo-2.dll") {
+                gr::dlllookup::set_search_dir(it->path().parent_path().string());
+                return;
+            }
+        }
+    }
+
+    log::warn("svg-converter: engine dlls not found, conversion will fall back or fail");
+}
+
+} // namespace
 
 class $modify(MyEditorHook, LevelEditorLayer) {
 public:
@@ -22,6 +69,7 @@ public:
         bool isPickerActive = false;
         size_t placeIndex = 0;
         short placeLayer = 0;
+        int zOrderBase = 1;
 
         // When creating a bunch of colors, getNextColorID give wrong IDs,
         // so we initialize with getNextColorID and then we follow our own count
@@ -217,18 +265,26 @@ public:
 
         renderer.config.position = getCurrentPos();
 
-        // Blocking task for the high-CPU consuptive Parser & Triangulation.
+        initEngineDllDir();
+
+        // Blocking task for the high-CPU consumptive engine pipeline.
         m_fields->asyncListener.spawn(
             arc::spawnBlocking<geode::Result<RenderResult>>(
                 [parser, renderer]() mutable ->  geode::Result<RenderResult> 
                 {
-                    auto res = parser.Parse();
-                    if (res.isErr())
-                        return Err(std::string(res.unwrapErr()));
+                    try {
+                        auto res = parser.Parse();
+                        if (res.isErr())
+                            return Err(std::string(res.unwrapErr()));
 
-                    renderer.svg = res.unwrap();
+                        renderer.svg = res.unwrap();
 
-                    return Ok(renderer.RenderSVG());
+                        return Ok(renderer.RenderSVG());
+                    } catch (const std::exception& e) {
+                        return Err(fmt::format("conversion error: {}", e.what()));
+                    } catch (...) {
+                        return Err("conversion error: unknown exception");
+                    }
                 }
             ),
             [this](geode::Result<RenderResult> res) {
@@ -274,6 +330,18 @@ public:
                 m_fields->placeIndex = 0;
                 m_fields->ObjsPlaced = CCArray::create();
                 m_fields->ObjsPlaced->retain();
+
+                // svg stacking order is mapped to increasing gd z-order values;
+                // start above whatever already exists in the target z layer so
+                // the imported art doesn't interleave with existing objects
+                int maxZ = 0;
+                if (m_objects) {
+                    for (auto* existing : CCArrayExt<GameObject*>(m_objects)) {
+                        if (existing && existing->m_zLayer == ZLayer::B1)
+                            maxZ = std::max(maxZ, existing->m_zOrder);
+                    }
+                }
+                m_fields->zOrderBase = maxZ + 1;
 
                 auto bar = ProgressBar::create(ProgressBar::Style::Slider);
                 if (bar) {
@@ -358,11 +426,15 @@ public:
             obj->setRotationX(command.rotX);
             obj->setRotationY(command.rotY);
 
+            if (command.flipX) obj->setFlipX(true);
+            if (command.flipY) obj->setFlipY(true);
+
             auto it = m_fields->resolvedColorIDs.find(command.colorKey);
             if (it != m_fields->resolvedColorIDs.end() && obj->m_baseColor)
                 obj->m_baseColor->m_colorID = it->second; 
 
             obj->m_zLayer = ZLayer::B1;
+            obj->m_zOrder = m_fields->zOrderBase + (int)m_fields->placeIndex;
             obj->m_editorLayer = m_fields->placeLayer;
 
             if (m_undoObjects && m_undoObjects->count() > 0) {

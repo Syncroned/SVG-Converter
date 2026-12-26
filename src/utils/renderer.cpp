@@ -1,393 +1,290 @@
 #include <svg.hpp>
-#include <earcut.hpp>
-#include <agg_curves.h>
+
+#include <cmath>
+
+#include <engine.hpp>
+#include <svg/xml.hpp>
 
 using namespace geode::prelude;
 using namespace svg;
 
-// Moved here for clarity, all the geomety functions
+// ---------------------------------------------------------------------------
+// primitive -> GD object mapping
+//
+// square                  -> 211  "Colored Inner Square"
+// slope                   -> 693  "Decorative Colored Slope"
+// quarter-circle          -> 1837 "Large Quarter Circle"
+// quarter-circle-outline  -> 1835 "Large Quarter Circle Outline"
+// full-circle             -> 3621 "Circle"
+// ---------------------------------------------------------------------------
 
-// Creates a new Renderer color key.
+namespace {
+
+constexpr int KEY_SQUARE = 211;
+constexpr int KEY_SLOPE = 693;
+constexpr int KEY_QUARTER_CIRCLE = 1837;
+constexpr int KEY_QUARTER_CIRCLE_OUTLINE = 1835;
+constexpr int KEY_FULL_CIRCLE = 3621;
+
+// minimal affine helper, svg matrix() convention:
+//   x' = a x + c y + e
+//   y' = b x + d y + f
+struct Affine {
+    double a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
+
+    static Affine identity() { return {}; }
+
+    // this * rhs — apply rhs first, then this
+    Affine operator*(const Affine& rhs) const {
+        Affine out;
+        out.a = a * rhs.a + c * rhs.b;
+        out.b = b * rhs.a + d * rhs.b;
+        out.c = a * rhs.c + c * rhs.d;
+        out.d = b * rhs.c + d * rhs.d;
+        out.e = a * rhs.e + c * rhs.f + e;
+        out.f = b * rhs.e + d * rhs.f + f;
+        return out;
+    }
+
+    std::pair<double, double> apply(double x, double y) const {
+        return {a * x + c * y + e, b * x + d * y + f};
+    }
+};
+
+// ---------------------------------------------------------------------------
+// primitive -> object calibration
+//
+// Sprite geometry measured from the game's sprite sheets (GJ_GameSheet-uhd):
+// every one of the five objects renders its shape inside the same 30x30 unit
+// cell centered on the object origin, and the shape semantics line up with
+// the engine primitives corner-for-corner:
+//   - 211  inner square: solid square filling the whole cell
+//   - 693  slope: right triangle, right angle at visual bottom-right,
+//     hypotenuse bottom-left -> top-right — same as the primitive in its
+//     y-down unit square
+//   - 1837 large quarter circle: circle center at visual bottom-right corner,
+//     radius 30 — primitive center at unit square corner (1,1), radius 1
+//   - 1835 outline: same center/orientation, outer 30 inner 27 — primitive
+//     outer 1.0 inner 0.9 (same 0.9 ratio)
+//   - 3621 circle: disk centered, radius 15 — primitive inscribed circle
+// Because of that a single cell bijection calibrates all five: the shape in
+// the engine's y-down unit square [0,1]^2 maps onto the object-local cell
+// [-15,15]^2 (y-up) with the visual orientation preserved:
+//     x_l = 30 x_u - 15 ; y_l = 15 - 30 y_u
+// Tinv below is the inverse (object local -> unit square).
+// ---------------------------------------------------------------------------
+
+Affine unitSquareFromLocal() {
+    // x_u = (x_l + 15) / 30 ; y_u = (15 - y_l) / 30
+    Affine t;
+    t.a = 1.0 / 30.0; t.e = 0.5;
+    t.d = -1.0 / 30.0; t.f = 0.5;
+    return t;
+}
+
+int objectKeyFor(const std::string& primitive) {
+    if (primitive == "square") return KEY_SQUARE;
+    if (primitive == "slope") return KEY_SLOPE;
+    if (primitive == "quarter-circle") return KEY_QUARTER_CIRCLE;
+    if (primitive == "quarter-circle-outline") return KEY_QUARTER_CIRCLE_OUTLINE;
+    return KEY_FULL_CIRCLE;
+}
+
+bool parseMatrix(const std::string& text, Affine& out) {
+    // matrix(a b c d e f)
+    auto open = text.find('(');
+    auto close = text.find(')', open);
+    if (open == std::string::npos || close == std::string::npos) return false;
+    std::string inner = text.substr(open + 1, close - open - 1);
+    double vals[6];
+    size_t pos = 0;
+    for (int i = 0; i < 6; ++i) {
+        while (pos < inner.size() && (inner[pos] == ' ' || inner[pos] == ',')) ++pos;
+        if (pos >= inner.size()) return false;
+        char* end = nullptr;
+        vals[i] = std::strtod(inner.c_str() + pos, &end);
+        if (end == inner.c_str() + pos) return false;
+        pos = (size_t)(end - inner.c_str());
+    }
+    out.a = vals[0]; out.b = vals[1]; out.c = vals[2];
+    out.d = vals[3]; out.e = vals[4]; out.f = vals[5];
+    return true;
+}
+
+ccColor3B parseHexColor(const std::string& text) {
+    if (text.size() == 7 && text[0] == '#') {
+        unsigned v = (unsigned)std::strtoul(text.c_str() + 1, nullptr, 16);
+        return ccc3((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+    }
+    // svg shorthand #rgb — the engine emits e.g. #000 for black
+    if (text.size() == 4 && text[0] == '#') {
+        auto nib = [](char c) -> unsigned {
+            if (c >= '0' && c <= '9') return (unsigned)(c - '0');
+            if (c >= 'a' && c <= 'f') return (unsigned)(c - 'a' + 10);
+            if (c >= 'A' && c <= 'F') return (unsigned)(c - 'A' + 10);
+            return 0;
+        };
+        unsigned r = nib(text[1]), g = nib(text[2]), b = nib(text[3]);
+        return ccc3((r << 4) | r, (g << 4) | g, (b << 4) | b);
+    }
+    return ccc3(255, 255, 255);
+}
+
+} // namespace
+
 uint32_t Renderer::NewColor(ccColor3B color) {
     uint32_t key = packColor(color);
     usedColors.insert(key);
     return key;
 }
 
-float Renderer::MiterExtension(const CCPoint& d0, const CCPoint& d1, float halfW) {
-    // Flipped
-    CCPoint n0(d0.y, -d0.x);
-    CCPoint n1(d1.y, -d1.x);
+RenderResult Renderer::RenderSVG() {
+    usedColors.clear();
 
-    float crossD = d0.cross(d1);
+    // the fast preset already reconstructs with very high accuracy (MOAI:
+    // IoU 0.998 in ~3s) — higher presets mostly cost time in the editor
+    const char* preset = "fast";
 
-    if (fabs(crossD) < 1e-6f) {
-        return halfW;
+    gr::QualitySettings settings = gr::QualitySettings::from_preset(preset);
+    gr::ReconstructionEngine engine(settings);
+
+    gr::ReconstructionResult result;
+    try {
+        result = engine.reconstruct(svg.text, "", false);  // instances+svg only, no metrics raster pass
+    } catch (const std::exception& e) {
+        log::error("engine error: {}", e.what());
+        return {{}, {}};
     }
 
-    CCPoint dn = n1 - n0;
+    log::info("engine finished: {} instances, {} output bytes",
+        result.instances.size(), result.svg.size());
 
-    float t = (dn.x * d1.y - dn.y * d1.x) / crossD;
+    if (result.instances.empty() || result.svg.empty())
+        return {{}, {}};
 
-    float miterLen = t * halfW;
-
-    miterLen = fabs(miterLen);
-
-    const float MITER_LIMIT = 4.0f * halfW;
-    if (miterLen > MITER_LIMIT) {
-        miterLen = MITER_LIMIT;
+    // parse the engine output svg: every primitive-instance group carries its
+    // final affine matrix (in svg user units) and color
+    gr::xml::ElementPtr root;
+    try {
+        root = gr::xml::parse(result.svg);
+    } catch (const std::exception& e) {
+        log::error("output parse error: {}", e.what());
+        return {{}, {}};
     }
 
-    return miterLen;
-}
-
-RenderResult Renderer::RenderSVG(){
-        ToPlace.clear();
-        ToPlace.reserve(50000);
-
-        usedColors.clear();
-        usedColors.reserve(50); // aprox.
-
-        auto detail = config.quality;
-
-        for (auto& shape : svg.shapes){
-            auto fill = UnpackColor(shape.fillColor);
-                if (fill.a == 0) shape.hasFill = false;
-
-            auto stroke = UnpackColor(shape.strokeColor);
-                if (stroke.a == 0) shape.hasStroke = false;
-
-            uint32_t fillKey = 0;
-            uint32_t strokeKey = 0;
-
-            if (shape.hasFill)
-                fillKey = NewColor(ccc3(fill.r, fill.g, fill.b));
-
-            if (shape.hasStroke)
-                strokeKey = NewColor(ccc3(stroke.r, stroke.g, stroke.b));
-
-            Mpoly = shape.BuildMultiPolygon(detail);
-
-            if (shape.hasFill) {
-                for (auto& poly : Mpoly) {
-                    auto tris = TriangulatePolygon(poly);
-
-                    for (auto& tri : tris)
-                        RenderTriangle(tri, fillKey);
-                }
-            }
-
-            for (auto& path : shape.paths) {
-                if (!shape.hasStroke) continue;
-
-                path.pointify(detail);
-                path.simplify(1.f / detail);
-
-                RenderStroke(path, shape.strokeWidth, strokeKey);
-            }
-        }
-        return {ToPlace, usedColors};
-}
-
-void Path::pointify(double roughness){
-    // Approximated, to reduce massive allocs.
-    points.reserve(points.size() + curves.size() * 8);
-
-    for (auto& curve : curves){
-        agg::curve4_div generator;
-        generator.approximation_scale(roughness);
-
-        generator.init(
-            curve.p0.x, curve.p0.y,
-            curve.p1.x,curve.p1.y,
-            curve.p2.x, curve.p2.y,
-            curve.p3.x, curve.p3.y
-        );
-
-        double x;
-        double y;
-
-        while (generator.vertex(&x, &y) != agg::path_cmd_stop) {
-            if (!std::isfinite(x) || !std::isfinite(y)) continue;
-            
-            float Xf = static_cast<float>(x);
-            float Yf = static_cast<float>(y);
-            points.push_back({Xf, Yf});
-        }
-    }
-    curves.clear();
-    curves.shrink_to_fit();
-}
-
-void svg::simplifyPoints(std::vector<CCPoint> &points, float threshold){
-    if (points.size() < 2) return;
-
-    float maxDistance = 0.0f;
-    size_t maxIndex = 0;
-
-    auto perpendicularDistance = [](const CCPoint& p1, const CCPoint& p2, const CCPoint& pCheck)
-    {
-        float l2 = p1.getDistanceSq(p2);
-        if (l2 == 0.0f) return pCheck.getDistance(p1);
-
-        float t = (pCheck - p1).dot(p2 - p1) / l2;
-        t = std::max(0.0f, std::min(1.0f, t));
-
-        CCPoint projection = p1 + (p2 - p1) * t;
-        return pCheck.getDistance(projection);
+    struct RawInstance {
+        std::string primitive;
+        Affine matrix;
+        ccColor3B color;
     };
+    std::vector<RawInstance> raw;
 
-    for (size_t i = 1; i < points.size() - 1; ++i) {
-        float distance = perpendicularDistance(points.front(), points.back(), points[i]);
-        if (distance > maxDistance) {
-            maxDistance = distance;
-            maxIndex = i;
+    for (auto* el : root->iter()) {
+        // vectorfit output attaches the data attributes to flat <use>
+        // elements, the legacy exporter wraps them in <g class=
+        // "primitive-instance"> — accept either, the attributes are the key
+        auto prim = el->get("data-primitive");
+        auto mat = el->get("data-matrix");
+        auto col = el->get("data-color");
+        if (!prim || !mat || !col) continue;
+
+        RawInstance ri;
+        ri.primitive = *prim;
+        if (!parseMatrix(*mat, ri.matrix)) continue;
+        ri.color = parseHexColor(*col);
+        raw.push_back(std::move(ri));
+    }
+
+    if (raw.empty()) return {{}, {}};
+
+    // the artwork is centered on the user's position using the svg viewBox
+    // center — the logical frame of the art rather than the spread of object
+    // origins, which outliers would skew
+    double centerX = 0, centerY = 0;
+    if (auto vb = root->get("viewBox")) {
+        double vals[4] = {0, 0, 0, 0};
+        size_t pos = 0;
+        int got = 0;
+        for (; got < 4; ++got) {
+            while (pos < vb->size() && ((*vb)[pos] == ' ' || (*vb)[pos] == ',')) ++pos;
+            if (pos >= vb->size()) break;
+            char* end = nullptr;
+            vals[got] = std::strtod(vb->c_str() + pos, &end);
+            if (end == vb->c_str() + pos) break;
+            pos = (size_t)(end - vb->c_str());
+        }
+        if (got == 4) {
+            centerX = vals[0] + vals[2] * 0.5;
+            centerY = vals[1] + vals[3] * 0.5;
         }
     }
 
-    if (maxDistance <= threshold) {
-        points = {points.front(), points.back()};
-        return;
-    }
+    // convert every piece into GD-space object commands
+    constexpr double RAD2DEG = 180.0 / 3.14159265358979323846;
 
-    std::vector<CCPoint> left(points.begin(), points.begin() + maxIndex + 1);
-    std::vector<CCPoint> right(points.begin() + maxIndex, points.end());
+    std::vector<ObjCommand> out;
+    out.reserve(raw.size());
 
-    simplifyPoints(left, threshold);
-    simplifyPoints(right, threshold);
+    struct Pending {
+        ObjCommand cmd;
+        double cx, cy;
+    };
+    std::vector<Pending> pending;
+    pending.reserve(raw.size());
 
-    left.insert(left.end(), right.begin() + 1, right.end());
-    points = std::move(left);
-}
+    for (auto& ri : raw) {
+        int key = objectKeyFor(ri.primitive);
 
-BoostMultiPolygon Shape::BuildMultiPolygon(float detail) {
-    std::vector<BoostRing> rings;
-    for (auto& path : paths) {
-        if (path.points.empty()) {
-            path.pointify(detail);
-            path.simplify(1.f / detail);
+        // y-flip into GD coordinates
+        Affine flip;
+        flip.d = -1;
+
+        Affine o = flip * ri.matrix * unitSquareFromLocal();
+
+        // object-local axis images
+        double cxX = o.a, cxY = o.b;   // column 1: image of local x
+        double cyX = o.c, cyY = o.d;   // column 2: image of local y
+
+        double det = cxX * cyY - cxY * cyX;
+
+        ObjCommand cmd;
+        cmd.key = (uint16_t)key;
+
+        if (det < 0) {
+            // reflection — represent through the object's flipX flag
+            cmd.flipX = true;
+            cxX = -cxX;
+            cxY = -cxY;
         }
 
-        if (path.points.size() < 3) continue;
+        double scaleX = std::hypot(cxX, cxY);
+        double scaleY = std::hypot(cyX, cyY);
+        if (scaleX < 1e-9 || scaleY < 1e-9) continue;
 
-        BoostRing ring;
+        // cocos: local x axis rotates with rotationY, y axis with rotationX
+        cmd.scaleX = (float)scaleX;
+        cmd.scaleY = (float)scaleY;
+        cmd.rotY = (float)(-std::atan2(cxY, cxX) * RAD2DEG);
+        cmd.rotX = (float)(std::atan2(cyX, cyY) * RAD2DEG);
 
-        for (auto& p : path.points)
-            ring.push_back(BoostPoint(p.x , p.y));
+        cmd.colorKey = NewColor(ri.color);
 
-        auto fixed = geometry::impl::correct(ring, boost::geometry::order_undetermined, 0.f);
+        // temporary position — centered later
+        cmd.pos = CCPoint((float)o.e, (float)o.f);
 
-        for (auto& [fixedRing, area] : fixed) {
-            boost::geometry::correct(fixedRing);
-
-            if (fixedRing.size() >= 4)
-                rings.push_back(std::move(fixedRing));
-        }
+        pending.push_back({cmd, o.e, o.f});
     }
 
-    std::vector<int> depth(rings.size(), 0);
+    if (pending.empty()) return {{}, {}};
 
-    for (size_t i = 0; i < rings.size(); ++i) {
-        for (size_t j = 0; j < rings.size(); ++j) {
-            if (i == j) continue;
-
-            if (boost::geometry::covered_by(rings[i], rings[j])) {
-                depth[i]++;
-            }
-        }
+    // shift everything so the viewBox center lands on the configured position;
+    // object centers in GD space are y-flipped, so the center is too
+    for (auto& p : pending) {
+        ObjCommand cmd = p.cmd;
+        cmd.pos.x = (float)(p.cx - centerX) + config.position.x;
+        cmd.pos.y = (float)(p.cy + centerY) + config.position.y;
+        out.push_back(cmd);
     }
 
-    BoostMultiPolygon multiPolygon;
-
-    for (size_t i = 0; i < rings.size(); ++i) {
-        if (depth[i] % 2 != 0) continue;
-
-        BoostPolygon poly;
-        poly.outer() = rings[i];
-
-        for (size_t j = 0; j < rings.size(); ++j) {
-            if (i == j) continue;
-
-            if (depth[j] % 2 == 1 &&
-                boost::geometry::covered_by(rings[j], rings[i])) {
-                poly.inners().push_back(rings[j]);
-            }
-        }
-
-        multiPolygon.push_back(std::move(poly));
-    }
-
-    BoostMultiPolygon fixed;
-    geometry::correct(multiPolygon, fixed, 1e-3);
-
-    return fixed;
-}
-
-using EarcutPoint = std::array<double, 2>;
-
-std::vector<std::array<CCPoint, 3>> Renderer::TriangulatePolygon(BoostPolygon& poly) {
-    std::vector<std::vector<EarcutPoint>> polygon;
-
-    polygon.emplace_back();
-    auto& outer = poly.outer();
-
-    for (size_t i = 0; i < outer.size() - 1; ++i) {
-        polygon.back().push_back({outer[i].x(), outer[i].y()});
-    }
-
-    for (auto& hole : poly.inners()) {
-        polygon.emplace_back();
-
-        for (size_t i = 0; i < hole.size() - 1; ++i) {
-            polygon.back().push_back({hole[i].x(), hole[i].y()});
-        }
-    }
-
-    auto indices = mapbox::earcut<uint32_t>(polygon);
-
-    std::vector<std::array<CCPoint, 3>> tris;
-    std::vector<EarcutPoint> flat;
-
-    for (auto& ring : polygon) {
-        for (auto& p : ring)
-            flat.push_back(p);
-    }
-
-    for (size_t i = 0; i < indices.size(); i += 3) {
-        CCPoint p0 = { (float)flat[indices[i]][0],     (float)flat[indices[i]][1]   };
-        CCPoint p1 = { (float)flat[indices[i+1]][0],   (float)flat[indices[i+1]][1] };
-        CCPoint p2 = { (float)flat[indices[i+2]][0],   (float)flat[indices[i+2]][1] };
-
-        tris.push_back({p0, p1, p2});
-    }
-
-    return tris;
-}
-
-void Renderer::RenderTriangle(std::array<CCPoint, 3> &pts, int colorKey) {
-    constexpr int KEY = 693;
-    constexpr float SCALE = 30.0f; // Same for line
-    constexpr int LINE_KEY = 211;
-        
-    auto p1 = pts[0] / SCALE;
-    auto p2 = pts[1] / SCALE;
-    auto p3 = pts[2] / SCALE;
-
-    auto u = p2 - p1;
-    auto v = p3 - p1;
-
-    CCPoint i = -v;
-    CCPoint j =  u;
-
-    float iLen = i.getLength();
-    float jLen = j.getLength();
-
-    float sum = iLen + jLen;
-
-    float iAngle = Renderer::AngleTo(i, {1.0f, 0.0f});
-    float jAngle = Renderer::AngleTo(j, {0.0f, 1.0f});
-        
-    float rotX = std::fmod(jAngle * 180.f / M_PI + 360.f, 360.f);
-    float rotY = std::fmod(iAngle * 180.f / M_PI + 360.f, 360.f);
-        
-    CCPoint center = (p2 + p3) * 0.5f;
-
-    // In case that the hypotenuse blur is too visible,
-    // create a line with renderStroke
-    if (sum > (1 / config.quality)) {
-        auto real2 = p2.lerp(p1, 0.005f);
-        auto real3 = p3.lerp(p1, 0.005f);
-
-        Path path{
-        {real2 * SCALE, real3 * SCALE},
-                false
-        };
-
-        RenderStroke(path, sum / 7.5, colorKey);
-    }
-
-    ObjCommand obj;
-
-    obj.key = KEY;
-    obj.pos = (center * SCALE) + config.position;
-    obj.rotX = rotX;
-    obj.rotY = rotY;
-    obj.scaleX = iLen;
-    obj.scaleY = jLen;
-    obj.colorKey = colorKey;
-
-    ToPlace.push_back(obj);
-}
-
-void Renderer::RenderStroke(Path& path, float strokeWidth, int colorKey) {
-    constexpr int KEY = 211;
-
-    auto& points = path.points;
-    bool closed = path.closed;
-
-    size_t n = points.size();
-
-    if (n < 2) return;
-
-    if (closed && n > 1 && points.front() == points.back()) {
-        points.pop_back();
-        n = points.size();
-    }
-
-    float halfW = strokeWidth * 0.5f;
-
-    size_t count = closed ? n : n - 1;
-
-    for (size_t i = 0; i < count; i++) {
-        CCPoint A = points[i];
-        CCPoint B = closed ? points[(i + 1) % n] : points[i + 1];
-
-        CCPoint dir = B - A;
-        float len = dir.getLength();
-        if (len < 1e-6f) continue;
-
-        dir /= len;
-
-        float start = 0.f;
-        float end = 0.f;
-        if (i > 0) {
-            CCPoint d0 = (A - points[i-1]).normalize();
-            start = Renderer::MiterExtension(d0, dir, halfW);
-        } else if (closed) {
-            CCPoint d0 = (A - points[(i + n - 1) % n]).normalize();
-            start = Renderer::MiterExtension(d0, dir, halfW);
-        }
-
-        if (i < n - 2 || closed) {
-            CCPoint d1 = (points[(i + 2) % n] - B).normalize();
-             end = Renderer::MiterExtension(dir, d1, halfW);
-         }
-
-        CCPoint A2 = A - dir * start;
-        CCPoint B2 = B + dir * end;
-
-        CCPoint seg = B2 - A2;
-        float segLen = seg.getLength();
-
-        if (segLen < 1e-4f) continue;
-
-        float scaleX = segLen / 30.f;
-        float scaleY = strokeWidth / 30.f;
-
-        float angle = atan2(seg.y, seg.x);
-
-        CCPoint center = (A2 + B2) * 0.5f;
-
-        ObjCommand obj;
-
-        obj.key = KEY;
-        obj.pos = center + config.position;
-        obj.rotX = -CC_RADIANS_TO_DEGREES(angle);
-        obj.rotY = -CC_RADIANS_TO_DEGREES(angle);
-        obj.scaleX = scaleX;
-        obj.scaleY = scaleY;
-        obj.colorKey = colorKey;
-
-        ToPlace.push_back(obj);
-    }
+    return {out, usedColors};
 }
